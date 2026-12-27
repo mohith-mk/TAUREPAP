@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Research Paper Repository</title>
+<style>
+:root{--ink:#17233c;--bg:#f3f5f9;--card:#fff;--accent:#7a1f3d;--line:#cfd6e4}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:14px 20px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+h1{font:600 22px Georgia,serif;margin:0 auto 0 0}main{max-width:1100px;margin:auto;padding:20px}
+input,select,button{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:4px}
+button{background:var(--accent);color:#fff;border-color:var(--accent);cursor:pointer}
+.bar,form{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+form.card{background:var(--card);padding:14px;border-top:3px solid var(--accent)}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;background:var(--card)}
+th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);vertical-align:top}
+[hidden]{display:none!important}
+</style></head><body>
+<header><h1>Research Paper Repository</h1><span id="who"></span>
+<nav id="nav" hidden><button data-v="papers">Papers</button> <button data-v="users" id="ub">Faculty and admins</button>
+<button id="pw">Change password</button> <button id="out">Sign out</button></nav></header>
+<main>
+<form id="login" class="card"><input name="email" type="email" placeholder="Email" required>
+<input name="password" type="password" placeholder="Password" required><button>Sign in</button></form>
+<section id="app" hidden>
+<div class="bar" id="filters"><input id="q" placeholder="Search"><select id="department"></select><select id="designation"></select>
+<select id="sort"></select><select id="dir"><option value="asc">Ascending</option><option value="desc">Descending</option></select>
+<label id="mineL"><input type="checkbox" id="mine"> My papers</label></div>
+<div class="bar" id="io"><button id="exp">Export CSV</button><label>Import CSV <input type="file" id="imp" accept=".csv"></label></div>
+<form id="paper" class="card">
+<input name="title" placeholder="Title" required><input name="authors" placeholder="Authors"><input name="journal" placeholder="Journal">
+<input name="year" type="number" min="1900" max="2100" placeholder="Year"><input name="keywords" placeholder="Keywords"><input name="doi" placeholder="DOI">
+<input name="ownerEmail" type="email" placeholder="Faculty email (blank = you)"><label>PDF <input name="pdf" type="file" accept=".pdf"></label>
+<button>Save paper</button><button type="reset">Clear</button></form>
+<form id="user" class="card">
+<input name="name" placeholder="Name" required><input name="email" type="email" placeholder="Email" required>
+<input name="password" type="password" placeholder="Password (8+ characters)">
+<select name="role"><option value="faculty">Faculty</option><option value="admin">Admin</option></select>
+<select name="designation"></select><select name="department"></select>
+<label><input type="checkbox" name="upload" checked> Upload</label><label><input type="checkbox" name="edit" checked> Edit</label>
+<label><input type="checkbox" name="delete" checked> Delete</label><button>Save user</button><button type="reset">Clear</button></form>
+<div class="wrap"><table id="list"></table></div>
+</section></main>
+<script>
+const $ = s => document.querySelector(s);
+let token = sessionStorage.getItem('t'), me, view = 'papers', rows = [], editing = null;
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+async function api(url, method = 'GET', body) {
+  const json = body && !(body instanceof FormData);
+  const r = await fetch('/api' + url, { method, body: json ? JSON.stringify(body) : body,
+    headers: { Authorization: 'Bearer ' + token, ...(json && { 'Content-Type': 'application/json' }) } });
+  if (!r.ok) throw new Error((await r.json()).error);
+  return r.headers.get('content-disposition') ? r.blob() : r.json();
+}
+const run = fn => async (...a) => { try { await fn(...a); } catch (e) { alert(e.message); } };
+async function save(url, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await api(url)); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const params = () => new URLSearchParams({ q: $('#q').value, department: $('#department').value,
+  designation: $('#designation').value, sort: $('#sort').value, dir: $('#dir').value, mine: $('#mine').checked ? 1 : '' });
+const opts = (list, first) => (first ? `<option value="">${first}</option>` : '') + list.map(x => `<option>${x}</option>`).join('');
+
+async function start() {
+  const d = await api('/me'); me = d.user;
+  $('#login').hidden = true; $('#app').hidden = $('#nav').hidden = false;
+  $('#who').textContent = me.name; $('#ub').hidden = me.role !== 'admin';
+  $('#department').innerHTML = opts(d.DEPARTMENTS, 'All departments');
+  $('#designation').innerHTML = opts(d.DESIGNATIONS, 'All designations');
+  $('#user').department.innerHTML = opts(d.DEPARTMENTS); $('#user').designation.innerHTML = opts(d.DESIGNATIONS);
+  show('papers');
+}
+function show(v) {
+  view = v; reset();
+  const p = v === 'papers', can = k => me.role === 'admin' || me.powers[k];
+  $('#io').hidden = $('#mineL').hidden = !p; $('#user').hidden = p;
+  $('#paper').hidden = !p || !can('upload'); $('#imp').parentElement.hidden = !can('upload');
+  $('#paper').ownerEmail.hidden = me.role !== 'admin';
+  const s = p ? ['createdAt:Date added', 'title:Title', 'year:Year', 'name:Faculty name', 'designation:Designation', 'department:Department']
+    : ['name:Name', 'designation:Designation', 'department:Department'];
+  $('#sort').innerHTML = s.map(x => x.split(':')).map(([k, l]) => `<option value="${k}">Sort by ${l}</option>`).join('');
+  load();
+}
+const load = run(async () => {
+  const v = view, data = await api(`/${v}?${params()}`);
+  if (v !== view) return;
+  rows = data;
+  const btn = (a, i, l) => `<button data-a="${a}" data-i="${i}">${l}</button> `;
+  const mine = p => me.role === 'admin' || p.owner?._id === me._id;
+  const head = v === 'papers' ? ['Title', 'Faculty', 'Journal', 'Year', 'Actions'] : ['Name', 'Role', 'Designation', 'Department', 'Actions'];
+  $('#list').innerHTML = '<tr>' + head.map(h => `<th>${h}</th>`).join('') + '</tr>' + (rows.map((r, i) => v === 'papers'
+    ? `<tr><td>${esc(r.title)}<br><small>${esc(r.authors)}</small></td><td>${esc(r.owner?.name)}<br><small>${esc(r.owner?.designation)} ${esc(r.owner?.department)}</small></td><td>${esc(r.journal)}</td><td>${esc(r.year)}</td><td>${r.fileName ? btn('pdf', i, 'Download PDF') : ''}${mine(r) && (me.role === 'admin' || me.powers.edit) ? btn('edit', i, 'Edit') : ''}${mine(r) && (me.role === 'admin' || me.powers.delete) ? btn('del', i, 'Delete') : ''}</td></tr>`
+    : `<tr><td>${esc(r.name)}<br><small>${esc(r.email)}</small></td><td>${esc(r.role)}</td><td>${esc(r.designation)}</td><td>${esc(r.department)}</td><td>${btn('edit', i, 'Edit')}${btn('del', i, 'Delete')}</td></tr>`
+  ).join('') || '<tr><td colspan="5">Nothing found. Change the search or add a record.</td></tr>');
+});
+function reset() {
+  editing = null; $('#paper').reset(); $('#user').reset();
+  if (me) $('#paper').hidden = view !== 'papers' || !(me.role === 'admin' || me.powers.upload);
+}
+$('#list').onclick = run(async e => {
+  const { a, i } = e.target.dataset; if (!a) return;
+  const r = rows[i];
+  if (a === 'pdf') return save(`/papers/${r._id}/pdf`, r.fileName);
+  if (a === 'del') {
+    if (!confirm(view === 'users' ? 'Delete this user and all of their papers?' : 'Delete this paper?')) return;
+    await api(`/${view}/${r._id}`, 'DELETE'); reset(); return load();
+  }
+  reset(); editing = r._id;
+  const f = $(view === 'papers' ? '#paper' : '#user'); f.hidden = false;
+  for (const el of f.elements) if (el.name && el.type !== 'file') {
+    if (el.type === 'checkbox') el.checked = r.powers[el.name];
+    else if (r[el.name] !== undefined) el.value = r[el.name];
+  }
+  f.scrollIntoView();
+});
+$('#paper').onsubmit = run(async e => {
+  e.preventDefault();
+  const body = new FormData(e.target); if (!body.get('pdf').size) body.delete('pdf');
+  await api('/papers' + (editing ? '/' + editing : ''), editing ? 'PUT' : 'POST', body); reset(); load();
+});
+$('#user').onsubmit = run(async e => {
+  e.preventDefault();
+  const b = Object.fromEntries(new FormData(e.target));
+  if (!editing && !b.password) throw new Error('Set a password for the new user');
+  b.powers = {};
+  for (const k of ['upload', 'edit', 'delete']) { b.powers[k] = k in b; delete b[k]; }
+  await api('/users' + (editing ? '/' + editing : ''), editing ? 'PUT' : 'POST', b); reset(); load();
+});
+$('#paper').onreset = $('#user').onreset = () => { editing = null; };
+$('#login').onsubmit = run(async e => {
+  e.preventDefault();
+  token = (await api('/login', 'POST', Object.fromEntries(new FormData(e.target)))).token;
+  sessionStorage.setItem('t', token); await start();
+});
+$('#nav').onclick = e => e.target.dataset.v && show(e.target.dataset.v);
+$('#filters').oninput = load;
+$('#exp').onclick = run(() => save('/export?' + params(), 'papers.csv'));
+$('#imp').onchange = run(async e => {
+  const f = new FormData(); f.append('csv', e.target.files[0]); e.target.value = '';
+  const r = await api('/import', 'POST', f);
+  alert(`Imported ${r.added} papers\n${r.errors.join('\n')}`); load();
+});
+$('#pw').onclick = run(async () => {
+  const password = prompt('New password (8+ characters)');
+  if (password) { await api('/me/password', 'PUT', { password }); alert('Password changed'); }
+});
+$('#out').onclick = () => { sessionStorage.clear(); location.reload(); };
+if (token) start().catch(() => sessionStorage.clear());
+</script></body></html>
